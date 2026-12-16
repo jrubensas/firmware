@@ -23,6 +23,9 @@ void handleJsonMessages(HTTPRequest *req, HTTPResponse *res);
 void handleJsonModbusGet(HTTPRequest *req, HTTPResponse *res);   // GET  /json/serial
 void handleJsonModbusPost(HTTPRequest *req, HTTPResponse *res);  // POST /json/serial
 void handleJsonSetPos(HTTPRequest *req, HTTPResponse *res);      // POST /json/setpos
+void handleJsonBroadcastPos(HTTPRequest *req, HTTPResponse *res); // POST /json/broadcastpos
+void handleJsonPackets(HTTPRequest *req, HTTPResponse *res);      // GET  /json/packets
+void handleJsonSetTime(HTTPRequest *req, HTTPResponse *res);      // POST /json/settime
 
 // Interface to the PhoneAPI to access the protobufs with messages
 class HttpAPI : public PhoneAPI

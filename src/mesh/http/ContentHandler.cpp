@@ -124,6 +124,8 @@ void registerHandlers(HTTPServer *insecureServer, HTTPSServer *secureServer)
     ResourceNode *nodeJsonBroadcastPosOpts  = new ResourceNode("/json/broadcastpos",   "OPTIONS", &handleJsonBroadcastPos);
     ResourceNode *nodeJsonBroadcastPos      = new ResourceNode("/json/broadcastpos",   "POST",    &handleJsonBroadcastPos);
     ResourceNode *nodeJsonPackets           = new ResourceNode("/json/packets",        "GET",     &handleJsonPackets);
+    ResourceNode *nodeJsonSetTimeOptions    = new ResourceNode("/json/settime",        "OPTIONS", &handleJsonSetTime);
+    ResourceNode *nodeJsonSetTime           = new ResourceNode("/json/settime",        "POST",    &handleJsonSetTime);
 
     ResourceNode *nodeRoot = new ResourceNode("/*", "GET", &handleStatic);
     ResourceNode *nodeRootRedirect = new ResourceNode("/", "GET", [](HTTPRequest *req, HTTPResponse *res) {
@@ -163,6 +165,8 @@ void registerHandlers(HTTPServer *insecureServer, HTTPSServer *secureServer)
     secureServer->registerNode(nodeJsonBroadcastPosOpts);
     secureServer->registerNode(nodeJsonBroadcastPos);
     secureServer->registerNode(nodeJsonPackets);
+    secureServer->registerNode(nodeJsonSetTimeOptions);
+    secureServer->registerNode(nodeJsonSetTime);
     secureServer->registerNode(nodeAdmin);
     secureServer->registerNode(nodeRootRedirect);
     secureServer->registerNode(nodeRoot); // This has to be last
@@ -198,6 +202,8 @@ void registerHandlers(HTTPServer *insecureServer, HTTPSServer *secureServer)
     insecureServer->registerNode(nodeJsonBroadcastPosOpts);
     insecureServer->registerNode(nodeJsonBroadcastPos);
     insecureServer->registerNode(nodeJsonPackets);
+    insecureServer->registerNode(nodeJsonSetTimeOptions);
+    insecureServer->registerNode(nodeJsonSetTime);
     insecureServer->registerNode(nodeAdmin);
     insecureServer->registerNode(nodeRootRedirect);
     insecureServer->registerNode(nodeRoot); // This has to be last
@@ -2190,5 +2196,53 @@ void handleJsonPackets(HTTPRequest *req, HTTPResponse *res)
     xSemaphoreGive(_webPktMutex);
     res->setStatusCode(200);
     res->print(out.c_str());
+}
+
+void handleJsonSetTime(HTTPRequest *req, HTTPResponse *res)
+{
+    res->setHeader("Content-Type", "application/json");
+    res->setHeader("Access-Control-Allow-Origin", "*");
+    res->setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+    res->setHeader("Access-Control-Allow-Headers", "Content-Type");
+
+    if (strcmp(req->getMethod().c_str(), "OPTIONS") == 0) {
+        res->setStatusCode(204);
+        res->print("");
+        return;
+    }
+
+    // Read request body — expect JSON {"epoch":1234567890}
+    char buf[64] = {};
+    size_t len = req->readBytes((uint8_t *)buf, sizeof(buf) - 1);
+    buf[len] = '\0';
+
+    // Parse epoch value from JSON body
+    uint32_t epoch = 0;
+    const char *p = buf;
+    while (*p) {
+        if (*p == ':') {
+            p++;
+            while (*p == ' ' || *p == '\t') p++;
+            epoch = (uint32_t)strtoul(p, nullptr, 10);
+            break;
+        }
+        p++;
+    }
+
+    if (epoch < 1000000000UL) {
+        res->setStatusCode(400);
+        res->print("{\"ok\":false,\"error\":\"invalid epoch\"}");
+        return;
+    }
+
+    struct timeval tv = {};
+    tv.tv_sec = (time_t)epoch;
+    tv.tv_usec = 0;
+    perhapsSetRTC(RTCQualityNTP, &tv, true);
+    LOG_INFO("Web UI set device time to epoch %lu", (unsigned long)epoch);
+
+    std::string resp = "{\"ok\":true,\"epoch\":" + std::to_string(epoch) + "}";
+    res->setStatusCode(200);
+    res->print(resp.c_str());
 }
 #endif
