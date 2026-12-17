@@ -365,7 +365,16 @@ static int32_t reconnectWiFi()
                 WiFi.mode(WIFI_MODE_NULL);
                 WiFi.useStaticBuffers(true);
                 WiFi.mode(WIFI_STA);
+#else
+                // Ensure AP stays up while STA reconnects in AP+STA mode.
+                // WiFi.disconnect() does not change the mode, but calling begin()
+                // without asserting the mode can silently drop back to WIFI_STA.
+                WiFi.mode(WIFI_AP_STA);
 #endif
+                // Scan all channels for the best-signal AP before connecting.
+                // Upstream added these for more reliable reconnect in multi-AP environments.
+                WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+                WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
                 WiFi.begin(wifiName, wifiPsw);
             }
             isReconnecting = false;
@@ -484,7 +493,9 @@ bool initWifi()
         WiFi.onEvent(WiFiEvent);
         wifiEventRegistered = true;
     }
-    WiFi.setAutoReconnect(wantSTA);
+    // Manual reconnect only — auto-reconnect in AP+STA mode can double-fire with our
+    // wifiReconnect Periodic, causing brief mode confusion and watchdog resets.
+    WiFi.setAutoReconnect(false);
     WiFi.setSleep(false);
     esp_wifi_set_ps(WIFI_PS_NONE);
 
@@ -614,7 +625,8 @@ static void WiFiEvent(WiFiEvent_t event)
             WiFi.disconnect(false, true);
             syslog.disable();
             needReconnect = true;
-            wifiReconnect->setIntervalFromNow(1000);
+            if (wifiReconnect)
+                wifiReconnect->setIntervalFromNow(1000);
         }
         break;
     case ARDUINO_EVENT_WIFI_STA_AUTHMODE_CHANGE:
@@ -644,7 +656,8 @@ static void WiFiEvent(WiFiEvent_t event)
             WiFi.disconnect(false, true);
             syslog.disable();
             needReconnect = true;
-            wifiReconnect->setIntervalFromNow(1000);
+            if (wifiReconnect)
+                wifiReconnect->setIntervalFromNow(1000);
         }
         break;
     case ARDUINO_EVENT_WPS_ER_SUCCESS:
