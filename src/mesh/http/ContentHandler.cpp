@@ -3,6 +3,7 @@
 #if !MESHTASTIC_EXCLUDE_GPS
 #include "modules/PositionModule.h"
 #endif
+#include "modules/NodeInfoModule.h"
 #include "Default.h"
 #include "NodeDB.h"
 #include "gps/RTC.h"
@@ -1204,6 +1205,10 @@ void handleJsonConfigGet(HTTPRequest *req, HTTPResponse *res)
                 out += jsonNum((int)ch.settings.psk.bytes[b]);
             }
             out += "]";
+            out += ",\"position_precision\":";
+            out += jsonNum((int)(ch.settings.has_module_settings
+                                     ? ch.settings.module_settings.position_precision
+                                     : 0));
         }
         out += "}";
     }
@@ -1225,6 +1230,7 @@ void handleJsonConfigPost(HTTPRequest *req, HTTPResponse *res)
     bool configChanged = false;
     bool moduleConfigChanged = false;
     bool channelsChanged = false;
+    bool wifiReconnectNeeded = false; // WiFi STA changed: trigger reconnect at runtime
     double fixedLat = 0, fixedLon = 0;
     int32_t fixedAlt = 0;
     bool fixedLatSet = false, fixedLonSet = false;
@@ -1256,26 +1262,26 @@ void handleJsonConfigPost(HTTPRequest *req, HTTPResponse *res)
             configChanged = true;
         } else if (name == "wifi_enabled") {
             config.network.wifi_enabled = (strcmp(val, "true") == 0 || strcmp(val, "1") == 0);
-            configChanged = true;
+            configChanged = true; wifiReconnectNeeded = true;
         } else if (name == "wifi_ssid") {
             strncpy(config.network.wifi_ssid, val, sizeof(config.network.wifi_ssid) - 1);
             config.network.wifi_ssid[sizeof(config.network.wifi_ssid) - 1] = 0;
-            configChanged = true;
+            configChanged = true; wifiReconnectNeeded = true;
         } else if (name == "wifi_psk") {
             if (strlen(val) > 0) {
                 strncpy(config.network.wifi_psk, val, sizeof(config.network.wifi_psk) - 1);
                 config.network.wifi_psk[sizeof(config.network.wifi_psk) - 1] = 0;
-                configChanged = true;
+                configChanged = true; wifiReconnectNeeded = true;
             }
         } else if (name == "ap_psk") {
-            setApPsk(val);
+            setApPsk(val); // applied live — AP password takes effect immediately, no reboot
         } else if (name == "ntp_server") {
             strncpy(config.network.ntp_server, val, sizeof(config.network.ntp_server) - 1);
             config.network.ntp_server[sizeof(config.network.ntp_server) - 1] = 0;
             configChanged = true;
         } else if (name == "address_mode") {
             config.network.address_mode = (meshtastic_Config_NetworkConfig_AddressMode)atoi(val);
-            configChanged = true;
+            configChanged = true; wifiReconnectNeeded = true; // IP assignment mode change
 #if HAS_ETHERNET
         } else if (name == "eth_enabled") {
             config.network.eth_enabled = (strcmp(val, "true") == 0 || strcmp(val, "1") == 0);
@@ -1454,6 +1460,13 @@ void handleJsonConfigPost(HTTPRequest *req, HTTPResponse *res)
                 } else if (field == "downlink") {
                     ch.settings.downlink_enabled = (strcmp(val, "true") == 0 || strcmp(val, "1") == 0);
                     channelsChanged = true;
+                } else if (field == "pos_prec") {
+                    int prec = atoi(val);
+                    if (prec >= 0 && prec <= 32) {
+                        ch.settings.has_module_settings = true;
+                        ch.settings.module_settings.position_precision = (uint32_t)prec;
+                        channelsChanged = true;
+                    }
                 } else if (field == "psk") {
                     if (strcmp(val, "default") == 0) {
                         ch.settings.psk.bytes[0] = 1;
@@ -1550,9 +1563,30 @@ void handleJsonConfigPost(HTTPRequest *req, HTTPResponse *res)
         saved++;
     }
 
+    // Apply changes at runtime — avoids a reboot for most settings.
+    // service->reloadConfig triggers configChanged observers (radio re-tunes freq/power/modem)
+    // and router reloads channel crypto. Owner changes are broadcast as a fresh NodeInfo.
+    if (configChanged || channelsChanged) {
+        int applySegments = 0;
+        if (configChanged)  applySegments |= SEGMENT_CONFIG;
+        if (channelsChanged) applySegments |= SEGMENT_CHANNELS;
+        service->reloadConfig(applySegments);
+    }
+    if (ownerChanged && nodeInfoModule) {
+        nodeInfoModule->sendOurNodeInfo(); // announce name change without reboot
+    }
+
+    // Reconnect WiFi STA at runtime — AP stays up, no MCU reboot needed.
+    // The reconnect Periodic picks up new SSID/PSK from config.network after a 5s settle.
+    if (wifiReconnectNeeded) {
+        needReconnect = true;
+    }
+
     std::string out = "{\"saved\":";
     out += jsonNum(saved);
-    out += ",\"status\":\"ok\",\"note\":\"Reboot device to apply changes\"}";
+    out += ",\"status\":\"ok\",\"needs_restart\":false,\"needs_reconnect\":";
+    out += wifiReconnectNeeded ? "true" : "false";
+    out += "}";
     writeAll(res, out);
 }
 
@@ -2009,7 +2043,7 @@ void handleJsonBroadcastPos(HTTPRequest *req, HTTPResponse *res)
         res->println("{\"status\":\"error\",\"error\":\"position module not running\"}");
         return;
     }
-    bool ok = positionModule->sendOurPositionDirect();
+    bool ok = positionModule->sendOurPosition();
     res->print(ok ? "{\"status\":\"ok\"}" : "{\"status\":\"error\",\"error\":\"no valid position\"}");
 #else
     res->println("{\"status\":\"error\",\"error\":\"GPS excluded\"}");
